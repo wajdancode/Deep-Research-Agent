@@ -2,6 +2,7 @@ import os
 import sys
 import time
 from datetime import datetime
+from typing import Type
 
 # --- Fix SQLite version on Streamlit Community Cloud (must be at the very top) ---
 try:
@@ -15,8 +16,9 @@ os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 
 import streamlit as st
+from pydantic import BaseModel, Field
 from crewai import Agent, Task, Crew, LLM, Process
-from crewai.tools import tool
+from crewai.tools import BaseTool
 from ddgs import DDGS
 
 # --- Page Config ---
@@ -33,14 +35,12 @@ st.markdown(
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Inter:wght@400;500;600&display=swap');
 
-    /* Overall canvas & typography */
     .stApp {
         background-color: #FAF9F6;
         color: #1F1F1D;
         font-family: 'Inter', sans-serif;
     }
 
-    /* Clean up default Streamlit header & padding */
     header[data-testid="stHeader"] {
         background-color: transparent;
     }
@@ -50,7 +50,6 @@ st.markdown(
         padding-bottom: 4rem;
     }
 
-    /* Slim, warm sidebar */
     section[data-testid="stSidebar"] {
         background-color: #F3F2EE;
         border-right: 1px solid #E6E3DC;
@@ -116,7 +115,6 @@ st.markdown(
         margin-top: 2rem;
     }
 
-    /* Centered Editorial Hero */
     .hero-title {
         font-family: 'Newsreader', Georgia, serif;
         font-size: 2.75rem;
@@ -134,7 +132,6 @@ st.markdown(
         margin-bottom: 1.8rem;
     }
 
-    /* Unified white search bar card */
     div[data-testid="stForm"] {
         background-color: #FFFFFF;
         border: 1px solid #E2DFD7;
@@ -157,7 +154,6 @@ st.markdown(
         box-shadow: none !important;
     }
 
-    /* Primary Generate button */
     div[data-testid="stFormSubmitButton"] button {
         background-color: #1C1C1C !important;
         color: #FFFFFF !important;
@@ -174,15 +170,6 @@ st.markdown(
         border-color: #333330 !important;
     }
 
-    /* Report card styling */
-    .report-card {
-        background-color: #FFFFFF;
-        border: 1px solid #E2DFD7;
-        border-radius: 12px;
-        padding: 1.75rem 2rem;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.025);
-        margin-top: 0.25rem;
-    }
     .report-meta-kicker {
         font-size: 0.78rem;
         font-weight: 600;
@@ -207,7 +194,6 @@ st.markdown(
         margin: 1.25rem 0;
     }
 
-    /* Outline Download button */
     div[data-testid="stDownloadButton"] button {
         background-color: #FFFFFF !important;
         color: #1F1F1D !important;
@@ -222,7 +208,6 @@ st.markdown(
         border-color: #C4C0B6 !important;
     }
 
-    /* Clean source chips */
     .sources-wrap {
         display: flex;
         flex-wrap: wrap;
@@ -243,7 +228,6 @@ st.markdown(
         color: #1F1F1D !important;
     }
 
-    /* Editorial typography inside report markdown */
     .report-body h1, .report-body h2, .report-body h3 {
         font-family: 'Inter', sans-serif;
         color: #1A1A18;
@@ -271,7 +255,10 @@ secret_key = st.secrets.get("GROQ_API_KEY") if "GROQ_API_KEY" in st.secrets else
 
 # --- Sidebar ---
 with st.sidebar:
-    st.markdown('<div class="sidebar-brand">📖 Research Agent <span style="color:#8A8880;font-weight:400;font-size:0.78rem;">v1.0</span></div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sidebar-brand">📖 Research Agent <span style="color:#8A8880;font-weight:400;font-size:0.78rem;">v1.0</span></div>',
+        unsafe_allow_html=True,
+    )
     st.markdown('<div class="sidebar-label">Settings</div>', unsafe_allow_html=True)
 
     if secret_key:
@@ -319,7 +306,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
 # --- Depth Instructions ---
 DEPTH_GUIDE = {
     "Concise": "Keep the report brief and punchy (~300-450 words): a short Executive Summary and 3-5 crisp Key Findings.",
@@ -333,27 +319,42 @@ def run_research(topic: str, groq_api_key: str, max_res: int, research_depth: st
     collected_sources = []
     seen_urls = set()
 
-    @tool("DuckDuckGo Web Search")
-    def web_search(query: str) -> str:
-        """Search the web for up-to-date information and return titles, URLs, and snippets."""
-        try:
-            with DDGS() as ddgs:
-                results = ddgs.text(query, max_results=max_res)
-            if not results:
-                return "No search results found for this query."
+    def do_ddgs_search(query: str) -> str:
+        with DDGS() as ddgs:
+            results = ddgs.text(query, max_results=max_res)
+        if not results:
+            return "No search results found for this query."
 
-            formatted = []
-            for i, item in enumerate(results, start=1):
-                title = item.get("title", "No title")
-                href = item.get("href", "")
-                body = item.get("body", "")
-                if href and href not in seen_urls:
-                    seen_urls.add(href)
-                    collected_sources.append({"title": title, "url": href})
-                formatted.append(f"{i}. {title}\n   URL: {href}\n   Summary: {body}")
-            return "\n\n".join(formatted)
-        except Exception as e:
-            return f"Search error occurred: {e}"
+        formatted = []
+        for i, item in enumerate(results, start=1):
+            title = item.get("title", "No title")
+            href = item.get("href", "")
+            body = item.get("body", "")
+            if href and href not in seen_urls:
+                seen_urls.add(href)
+                collected_sources.append({"title": title, "url": href})
+            formatted.append(f"{i}. {title}\n   URL: {href}\n   Summary: {body}")
+        return "\n\n".join(formatted)
+
+    class SearchInput(BaseModel):
+        query: str = Field(
+            ...,
+            description="A plain text search query string, e.g. 'solid-state batteries 2026'.",
+        )
+
+    class LookupFactsTool(BaseTool):
+        name: str = "lookup_facts"
+        description: str = (
+            "Search the internet for factual information. "
+            "Always pass only one argument: {'query': '<search text>'}."
+        )
+        args_schema: Type[BaseModel] = SearchInput
+
+        def _run(self, query: str) -> str:
+            try:
+                return do_ddgs_search(query)
+            except Exception as e:
+                return f"Search error occurred: {e}"
 
     llm = LLM(
         model="groq/openai/gpt-oss-120b",
@@ -361,50 +362,67 @@ def run_research(topic: str, groq_api_key: str, max_res: int, research_depth: st
         temperature=0.4,
     )
 
-    researcher = Agent(
-        role="Senior Research Analyst",
-        goal=(
-            f"Research '{topic}' using web search and write a clear, factual, "
-            "cited Markdown report."
-        ),
-        backstory=(
-            "You are a careful analyst who searches the web, synthesizes accurate facts, "
-            "and writes clean editorial reports with verified source links."
-        ),
-        tools=[web_search],
-        llm=llm,
-        verbose=False,
-        allow_delegation=False,
-        max_iter=5,
-    )
-
-    task = Task(
-        description=(
-            f"Research the topic: **{topic}**.\n\n"
-            f"Depth requirement: {DEPTH_GUIDE[research_depth]}\n\n"
-            "Instructions:\n"
-            "1. Use the DuckDuckGo Web Search tool to gather recent, relevant facts.\n"
-            "2. Write the report in clean Markdown using `##` headings:\n"
-            "   - `## Executive Summary`\n"
-            "   - `## Key Findings` (use bold lead-in bullet points)\n"
-            "   - `## Trends & Implications` (include for Balanced/Comprehensive depth)\n"
-            "3. Only state facts supported by your search results, and do not invent URLs."
-        ),
-        expected_output="A clean, well-structured Markdown research report using ## headings.",
-        agent=researcher,
-    )
-
-    crew = Crew(
-        agents=[researcher],
-        tasks=[task],
-        process=Process.sequential,
-        verbose=False,
-    )
-
     start_time = time.time()
-    result = crew.kickoff()
+
+    def build_and_run(extra_context: str = "", use_tool: bool = True) -> str:
+        researcher = Agent(
+            role="Senior Research Analyst",
+            goal=(
+                f"Research '{topic}' and write a clear, factual, "
+                "cited Markdown report."
+            ),
+            backstory=(
+                "You are a careful analyst who synthesizes accurate facts "
+                "and writes clean editorial reports with verified source links."
+            ),
+            tools=[LookupFactsTool()] if use_tool else [],
+            llm=llm,
+            verbose=False,
+            allow_delegation=False,
+            max_iter=5,
+        )
+
+        context_block = (
+            f"\n\nSearch results already gathered for you:\n{extra_context}\n"
+            if extra_context
+            else '\n1. Call `lookup_facts` using ONLY {"query": "..."} (never pass `cursor` or `id`).\n'
+        )
+
+        task = Task(
+            description=(
+                f"Research the topic: **{topic}**.\n"
+                f"Depth requirement: {DEPTH_GUIDE[research_depth]}"
+                f"{context_block}\n"
+                "Write the report in clean Markdown using `##` headings:\n"
+                "- `## Executive Summary`\n"
+                "- `## Key Findings` (use bold lead-in bullet points)\n"
+                "- `## Trends & Implications` (include for Balanced/Comprehensive depth)\n"
+                "Only state facts supported by the search results, and do not invent URLs."
+            ),
+            expected_output="A clean, well-structured Markdown research report using ## headings.",
+            agent=researcher,
+        )
+
+        crew = Crew(
+            agents=[researcher],
+            tasks=[task],
+            process=Process.sequential,
+            verbose=False,
+        )
+        return str(crew.kickoff())
+
+    try:
+        output = build_and_run(use_tool=True)
+    except Exception as err:
+        if "tool_use_failed" in str(err) or "Tool call validation failed" in str(err):
+            # Fallback: fetch live DuckDuckGo results directly, then let CrewAI write the report
+            fallback_results = do_ddgs_search(topic)
+            output = build_and_run(extra_context=fallback_results, use_tool=False)
+        else:
+            raise
+
     elapsed = int(round(time.time() - start_time))
-    return str(result), collected_sources, elapsed
+    return output, collected_sources, elapsed
 
 
 # --- Unified Search Bar Form ---
@@ -449,7 +467,6 @@ if "report_data" in st.session_state:
     num_sources = len(data["sources"])
 
     with st.container(border=True):
-        # Card header row with Download button
         header_left, header_right = st.columns([4, 1.3], vertical_alignment="center")
         with header_left:
             st.markdown(
@@ -472,12 +489,10 @@ if "report_data" in st.session_state:
 
         st.markdown('<hr class="report-divider">', unsafe_allow_html=True)
 
-        # Report Markdown body
-        st.markdown(f'<div class="report-body">', unsafe_allow_html=True)
+        st.markdown('<div class="report-body">', unsafe_allow_html=True)
         st.markdown(data["markdown"])
         st.markdown("</div>", unsafe_allow_html=True)
 
-        # Clean source tags at the bottom
         if data["sources"]:
             st.markdown('<hr class="report-divider">', unsafe_allow_html=True)
             st.markdown('<div class="report-meta-kicker">Sources</div>', unsafe_allow_html=True)
